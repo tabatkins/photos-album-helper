@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "Photos Album Helper",
+  "version": "0.1.0",
+  "description": "Fixed-order sidebar and hotkeys for adding Google Photos items to albums.",
+  "permissions": ["storage"],
+  "content_scripts": [
+    {
+      "matches": ["https://photos.google.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["sidebar.css"],
+      "matches": ["https://photos.google.com/*"]
+    }
+  ]
+}
