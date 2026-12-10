@@ -6,7 +6,8 @@
   const DARK_BG = 'rgb(27, 28, 31)';
   const DEFAULT_HINT = '/ filter · 1–0 pinned';
   const HOTKEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
-  const ALBUM_ROW_SELECTOR = '[role="option"], [role="listitem"], [role="menuitem"], li';
+  const ALBUM_LISTBOX_SELECTOR = 'ul[role="listbox"][aria-label="Album list"]';
+  const ALBUM_ROW_SELECTOR = 'li[role="option"]';
 
   const state = {
     pinned: [],
@@ -320,23 +321,26 @@
     if (initial) return Promise.resolve(initial);
     return new Promise((resolve) => {
       let done = false;
+      const check = () => {
+        const value = predicate();
+        if (value) finish(value);
+      };
       const finish = (value) => {
         if (done) return;
         done = true;
         observer.disconnect();
+        clearInterval(poll);
         clearTimeout(timer);
         resolve(value);
       };
-      const observer = new MutationObserver(() => {
-        const value = predicate();
-        if (value) finish(value);
-      });
+      const observer = new MutationObserver(check);
       observer.observe(document.body, {
         childList: true,
         subtree: true,
         attributes: true,
         attributeFilter: ['aria-hidden', 'hidden', 'style', 'class'],
       });
+      const poll = setInterval(check, 50);
       const timer = setTimeout(() => finish(predicate() || null), timeoutMs);
     });
   }
@@ -364,27 +368,39 @@
     );
   }
 
-  async function openAlbumDialog(inPhotoView) {
-    if (findVisible('[role="dialog"]').length) {
+  function isPhotosOverlayOpen() {
+    return (
+      findVisible(ALBUM_LISTBOX_SELECTOR).length > 0 || findVisible('[role="dialog"]').length > 0
+    );
+  }
+
+  function hasCheckedPhotos() {
+    return findVisible('[role="checkbox"][aria-checked="true"]').length > 0;
+  }
+
+  async function openAlbumListbox(inPhotoView) {
+    if (isPhotosOverlayOpen()) {
       throw new Error('Close the open Google Photos dialog first.');
     }
 
     const beforeMenus = new Set(findVisible('[role="menu"]'));
-    const addBtn = findTopToolbarButton('Add to or create new');
+    const addBtn = findTopToolbarButton('Create or add to album');
 
     if (addBtn) {
       activate(addBtn);
-      const opened = await waitFor(() => {
-        const dialog = findVisible('[role="dialog"]').at(-1);
-        if (dialog) return { type: 'dialog', el: dialog };
-        const menu = findVisible('[role="menu"]').filter((m) => !beforeMenus.has(m)).at(-1);
-        if (menu) return { type: 'menu', el: menu };
-        return null;
-      }, 2500);
-      if (!opened) throw new Error('Could not open the "Add to" menu.');
-      if (opened.type === 'dialog') return opened.el;
+      const menu = await waitFor(
+        () =>
+          findVisible('ul[role="menu"][aria-label="Create or add to album menu"]')
+            .filter((m) => !beforeMenus.has(m))
+            .at(-1) ?? null,
+        2500,
+      );
+      if (!menu) throw new Error('Could not open the "Create or add to album" menu.');
 
-      const albumItem = await waitFor(() => findMenuItemByText(opened.el, 'album'), 2000);
+      const albumItem = await waitFor(
+        () => findVisible('li[role="menuitem"][aria-label="Album"]', menu).at(-1) ?? null,
+        2000,
+      );
       if (!albumItem) throw new Error('Could not find the "Album" option in the menu.');
       activate(albumItem);
     } else if (inPhotoView) {
@@ -399,43 +415,44 @@
       const addToAlbumItem = await waitFor(() => findMenuItemByText(menu, 'add to album'), 2000);
       if (!addToAlbumItem) throw new Error('Could not find "Add to album" in the menu.');
       activate(addToAlbumItem);
+    } else if (hasCheckedPhotos()) {
+      throw new Error('Could not find the "Create or add to album" toolbar button.');
     } else {
       throw new Error('Select at least one photo first, or open a photo.');
     }
 
-    const dialog = await waitFor(() => findVisible('[role="dialog"]').at(-1) ?? null, 3000);
-    if (!dialog) throw new Error('The album picker dialog did not open.');
-    return dialog;
+    const listbox = await waitFor(() => findVisible(ALBUM_LISTBOX_SELECTOR).at(-1) ?? null, 3000);
+    if (!listbox) throw new Error('The album picker list did not open.');
+    return listbox;
   }
 
   function rowTitle(el) {
     return (el.innerText || '').split('\n').map(normalize).find(Boolean) || '';
   }
 
-  function findScrollableContainer(dialog) {
-    const candidates = [dialog, ...dialog.querySelectorAll('*')].filter((el) => {
+  function findScrollableContainer(listbox) {
+    for (let el = listbox; el && el !== document.body; el = el.parentElement) {
       const style = getComputedStyle(el);
       const scrollableY = style.overflowY === 'auto' || style.overflowY === 'scroll';
-      return scrollableY && el.scrollHeight > el.clientHeight + 4;
-    });
-    candidates.sort((a, b) => b.scrollHeight - a.scrollHeight);
-    return candidates[0] ?? null;
+      if (scrollableY && el.scrollHeight > el.clientHeight + 4) return el;
+    }
+    return null;
   }
 
-  async function findAlbumRowInDialog(dialog, albumName) {
+  async function findAlbumRowInListbox(listbox, albumName) {
     const target = normalize(albumName);
     const matchVisibleRow = () =>
-      findVisible(ALBUM_ROW_SELECTOR, dialog).find((el) => rowTitle(el) === target) ?? null;
+      findVisible(ALBUM_ROW_SELECTOR, listbox).find((el) => rowTitle(el) === target) ?? null;
 
     await waitFor(
-      () => matchVisibleRow() || findVisible(ALBUM_ROW_SELECTOR, dialog).length >= 2,
+      () => matchVisibleRow() || findVisible(ALBUM_ROW_SELECTOR, listbox).length >= 2,
       4000,
     );
 
     const immediate = matchVisibleRow();
     if (immediate) return immediate;
 
-    const scroller = findScrollableContainer(dialog);
+    const scroller = findScrollableContainer(listbox);
     if (!scroller) return null;
 
     scroller.scrollTop = 0;
@@ -458,15 +475,15 @@
     setStatus(`Adding to "${albumName}"…`);
 
     try {
-      const dialog = await openAlbumDialog(startedInPhotoView);
-      const row = await findAlbumRowInDialog(dialog, albumName);
-      if (!row) throw new Error(`Album not found in dialog: "${albumName}"`);
+      const listbox = await openAlbumListbox(startedInPhotoView);
+      const row = await findAlbumRowInListbox(listbox, albumName);
+      if (!row) throw new Error(`Album not found in list: "${albumName}"`);
 
       row.scrollIntoView({ block: 'center' });
       activate(row);
 
-      const closed = await waitFor(() => !isVisible(dialog), 4000);
-      if (!closed) throw new Error(`Dialog stayed open after selecting "${albumName}".`);
+      const closed = await waitFor(() => !isVisible(listbox), 4000);
+      if (!closed) throw new Error(`Album picker stayed open after selecting "${albumName}".`);
 
       if (clearFilter) {
         filterInput.value = '';
@@ -581,7 +598,7 @@
       if (state.collapsed || editing || busy) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (isEditableTarget(event)) return;
-      if (findVisible('[role="dialog"]').length) return;
+      if (isPhotosOverlayOpen()) return;
 
       if (event.key === '/') {
         event.preventDefault();
