@@ -441,28 +441,47 @@
 
   async function findAlbumRowInListbox(listbox, albumName) {
     const target = normalize(albumName);
-    const matchVisibleRow = () =>
-      findVisible(ALBUM_ROW_SELECTOR, listbox).find((el) => rowTitle(el) === target) ?? null;
+    const getRows = () => findVisible(ALBUM_ROW_SELECTOR, listbox);
+    const matchVisibleRow = () => getRows().find((el) => rowTitle(el) === target) ?? null;
 
-    await waitFor(
-      () => matchVisibleRow() || findVisible(ALBUM_ROW_SELECTOR, listbox).length >= 2,
-      4000,
-    );
+    const initial = await waitFor(() => {
+      const match = matchVisibleRow();
+      if (match) return { match };
+      const scroller = findScrollableContainer(listbox);
+      if (scroller) return { scroller };
+      return null;
+    }, 4000);
+    if (!initial) return matchVisibleRow();
+    if (initial.match) return initial.match;
 
-    const immediate = matchVisibleRow();
-    if (immediate) return immediate;
-
-    const scroller = findScrollableContainer(listbox);
-    if (!scroller) return null;
-
+    const { scroller } = initial;
     scroller.scrollTop = 0;
+    let reswept = false;
     for (let step = 0; step < 40; step += 1) {
       const match = matchVisibleRow();
       if (match) return match;
       const previousTop = scroller.scrollTop;
+      const previousHeight = scroller.scrollHeight;
+      const previousCount = getRows().length;
       scroller.scrollTop += Math.max(160, Math.floor(scroller.clientHeight * 0.8));
       await sleep(120);
-      if (scroller.scrollTop === previousTop) break;
+      if (scroller.scrollTop !== previousTop) continue;
+
+      const updated = await waitFor(() => {
+        const found = matchVisibleRow();
+        if (found) return { found };
+        if (scroller.scrollHeight > previousHeight + 4) return { grew: true };
+        if (getRows().length !== previousCount) return { changed: true };
+        return null;
+      }, 3000);
+      if (!updated) break;
+      if (updated.found) return updated.found;
+      if (updated.changed && !reswept) {
+        reswept = true;
+        scroller.scrollTop = 0;
+      } else if (updated.changed) {
+        break;
+      }
     }
     return matchVisibleRow();
   }
