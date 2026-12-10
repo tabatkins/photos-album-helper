@@ -107,7 +107,12 @@
     <div class="status" role="status" aria-live="polite"></div>
   `;
 
-  shadow.append(expandBtn, panel);
+  const toastEl = document.createElement('div');
+  toastEl.className = 'toast';
+  toastEl.setAttribute('aria-hidden', 'true');
+  toastEl.hidden = true;
+
+  shadow.append(expandBtn, panel, toastEl);
   document.documentElement.append(host);
 
   const controlsEl = panel.querySelector('.controls');
@@ -124,9 +129,26 @@
   const collapseBtn = panel.querySelector('[data-action="collapse"]');
   const cancelBtn = panel.querySelector('[data-action="cancel"]');
 
+  let toastTimer = 0;
+
   function setStatus(message, kind = '') {
     statusEl.textContent = message;
     statusEl.className = kind ? `status ${kind}` : 'status';
+  }
+
+  function showToast(message) {
+    toastEl.textContent = message;
+    toastEl.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastEl.hidden = true;
+    }, 3500);
+  }
+
+  function formatAddedMessage(count, albumName) {
+    if (count === 1) return `Added 1 photo to "${albumName}"`;
+    if (count !== null) return `Added ${count.toLocaleString()} photos to "${albumName}"`;
+    return `Added photo(s) to "${albumName}" (count unavailable)`;
   }
 
   function applyThemeClass() {
@@ -387,6 +409,18 @@
     return findVisible('[role="checkbox"][aria-checked="true"]').length > 0;
   }
 
+  function readSelectedCount(addBtn) {
+    let toolbar = addBtn;
+    while (toolbar.parentElement && toolbar.parentElement !== document.body) {
+      if (toolbar.parentElement.getBoundingClientRect().height > 120) break;
+      toolbar = toolbar.parentElement;
+    }
+    const match = /\b([\d,]+)\s+selected\b/i.exec(toolbar.innerText || '');
+    if (!match) return null;
+    const count = Number(match[1].replaceAll(',', ''));
+    return Number.isInteger(count) && count > 0 ? count : null;
+  }
+
   async function openAlbumListbox(inPhotoView) {
     if (isPhotosOverlayOpen()) {
       throw new Error('Close the open Google Photos dialog first.');
@@ -394,6 +428,7 @@
 
     const beforeMenus = new Set(findVisible('[role="menu"]'));
     const addBtn = findTopToolbarButton('Create or add to album');
+    const count = inPhotoView ? 1 : addBtn ? readSelectedCount(addBtn) : null;
 
     if (addBtn) {
       activate(addBtn);
@@ -432,7 +467,7 @@
 
     const listbox = await waitFor(() => findVisible(ALBUM_LISTBOX_SELECTOR).at(-1) ?? null, 3000);
     if (!listbox) throw new Error('The album picker list did not open.');
-    return listbox;
+    return { listbox, count };
   }
 
   function rowTitle(el) {
@@ -503,7 +538,7 @@
     setStatus(`Adding to "${albumName}"…`);
 
     try {
-      const listbox = await openAlbumListbox(startedInPhotoView);
+      const { listbox, count } = await openAlbumListbox(startedInPhotoView);
       const row = await findAlbumRowInListbox(listbox, albumName);
       if (!row) throw new Error(`Album not found in list: "${albumName}"`);
 
@@ -518,7 +553,9 @@
         filterInput.blur();
         renderList();
       }
-      setStatus(`Added to "${albumName}"`, 'ok');
+      const message = formatAddedMessage(count, albumName);
+      setStatus(message, 'ok');
+      showToast(message);
 
       if (state.autoAdvance && startedInPhotoView && isPhotoView()) {
         await sleep(150);
