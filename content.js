@@ -14,6 +14,7 @@
     others: [],
     autoAdvance: false,
     collapsed: false,
+    side: 'left',
     theme: '',
   };
 
@@ -75,6 +76,7 @@
     <div class="header">
       <span class="title">Albums</span>
       <div class="header-actions">
+        <button type="button" class="icon-btn" data-action="side"></button>
         <button type="button" class="icon-btn" data-action="theme">◐ Theme</button>
         <button type="button" class="icon-btn" data-action="edit">Edit</button>
         <button type="button" class="icon-btn" data-action="collapse" aria-label="Hide sidebar">Hide</button>
@@ -117,6 +119,7 @@
   const othersTextarea = editorForm.elements.others;
   const statusEl = panel.querySelector('.status');
   const editBtn = panel.querySelector('[data-action="edit"]');
+  const sideBtn = panel.querySelector('[data-action="side"]');
   const themeBtn = panel.querySelector('[data-action="theme"]');
   const collapseBtn = panel.querySelector('[data-action="collapse"]');
   const cancelBtn = panel.querySelector('[data-action="cancel"]');
@@ -239,6 +242,11 @@
     listBody.hidden = editing;
     editorForm.hidden = !editing;
     editBtn.hidden = editing;
+    const onRight = state.side === 'right';
+    host.classList.toggle('side-right', onRight);
+    sideBtn.textContent = onRight ? '←' : '→';
+    sideBtn.title = onRight ? 'Move sidebar left' : 'Move sidebar right';
+    sideBtn.setAttribute('aria-label', sideBtn.title);
     applyThemeClass();
     if (!editing) renderList();
   }
@@ -272,6 +280,7 @@
       state.others = cleaned.others;
       state.autoAdvance = Boolean(saved.autoAdvance);
       state.collapsed = Boolean(saved.collapsed);
+      state.side = saved.side === 'right' ? 'right' : 'left';
       state.theme = saved.theme === 'light' || saved.theme === 'dark' ? saved.theme : '';
     }
     setStatus(DEFAULT_HINT);
@@ -525,6 +534,12 @@
   }
 
   // --- Events ---
+
+  sideBtn.addEventListener('click', () => {
+    state.side = state.side === 'right' ? 'left' : 'right';
+    saveState();
+    render();
+  });
 
   themeBtn.addEventListener('click', toggleTheme);
 
