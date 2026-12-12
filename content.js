@@ -3,6 +3,7 @@
   if (document.getElementById(HOST_ID)) return;
 
   const STORAGE_KEY = 'photosAlbumHelperState';
+  const FILED_STORAGE_KEY = 'photosAlbumHelperFiled';
   const DARK_BG = 'rgb(27, 28, 31)';
   const DEFAULT_HINT = '/ filter · 1–0 pinned';
   const HOTKEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'];
@@ -18,10 +19,14 @@
     theme: '',
   };
 
+  const filed = Object.create(null);
+  const checkedIds = new Set();
+
   let editing = false;
   let busy = false;
   let filteredAlbums = [];
   let highlightIndex = 0;
+  let gridSyncFrame = 0;
 
   const normalize = (text) => String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
 
@@ -145,10 +150,15 @@
     }, 3500);
   }
 
-  function formatAddedMessage(count, albumName) {
-    if (count === 1) return `Added 1 photo to "${albumName}"`;
-    if (count !== null) return `Added ${count.toLocaleString()} photos to "${albumName}"`;
-    return `Added photo(s) to "${albumName}" (count unavailable)`;
+  function formatAddedMessage(count, albumName, markedCount, startedOnAlbumPage) {
+    let base;
+    if (count === 1) base = `Added 1 photo to "${albumName}"`;
+    else if (count !== null) base = `Added ${count.toLocaleString()} photos to "${albumName}"`;
+    else base = `Added photo(s) to "${albumName}" (count unavailable)`;
+    if (!startedOnAlbumPage && count !== null && markedCount < count) {
+      return `${base} (${markedCount.toLocaleString()} marked locally)`;
+    }
+    return base;
   }
 
   function applyThemeClass() {
@@ -290,8 +300,114 @@
     await chrome.storage.local.set({ [STORAGE_KEY]: state });
   }
 
+  function photoIdFromHref(href) {
+    if (!href || href.includes('/album/')) return null;
+    const match = /\/photo\/([^/?#]+)/.exec(href);
+    return match ? match[1] : null;
+  }
+
+  function isAlbumPage() {
+    return /\/album\//.test(location.pathname);
+  }
+
+  async function recordFiled(ids, albumName) {
+    if (!ids.length) return;
+    const albumKey = normalize(albumName);
+    let changed = false;
+    for (const id of ids) {
+      const existing = Object.hasOwn(filed, id) ? filed[id] : [];
+      if (existing.some((name) => normalize(name) === albumKey)) continue;
+      filed[id] = [...existing, albumName];
+      changed = true;
+    }
+    if (changed) {
+      await chrome.storage.local.set({ [FILED_STORAGE_KEY]: { ...filed } });
+    }
+    syncTileBadges();
+  }
+
+  function syncCheckedIds() {
+    if (busy || isPhotoView() || isAlbumPage() || isPhotosOverlayOpen()) return;
+    const checkboxes = findVisible('[role="checkbox"][aria-checked]');
+    const hasAnyChecked = checkboxes.some((cb) => cb.getAttribute('aria-checked') === 'true');
+    if (!hasAnyChecked && !findTopToolbarButton('Create or add to album')) {
+      checkedIds.clear();
+      return;
+    }
+    for (const cb of checkboxes) {
+      const link = cb.parentElement?.querySelector(':scope > a[href*="/photo/"]');
+      const id = photoIdFromHref(link?.getAttribute('href'));
+      if (!id) continue;
+      if (cb.getAttribute('aria-checked') === 'true') checkedIds.add(id);
+      else checkedIds.delete(id);
+    }
+  }
+
+  function syncTileBadges() {
+    for (const link of document.querySelectorAll('a[href*="/photo/"]')) {
+      if (host.contains(link)) continue;
+      const tile = link.parentElement;
+      if (!tile || !tile.querySelector(':scope > [role="checkbox"]')) continue;
+      const id = photoIdFromHref(link.getAttribute('href'));
+      const albums = id && Object.hasOwn(filed, id) ? filed[id] : null;
+      const existingBadge = tile.querySelector(':scope > [data-pah-badge]');
+      if (albums?.length) {
+        const label = albums.join(', ');
+        if (tile.dataset.pahFiled !== 'true') tile.dataset.pahFiled = 'true';
+        if (existingBadge) {
+          if (existingBadge.textContent !== label) existingBadge.textContent = label;
+        } else {
+          const badge = document.createElement('div');
+          badge.setAttribute('data-pah-badge', '');
+          badge.textContent = label;
+          tile.append(badge);
+        }
+      } else {
+        if (existingBadge) existingBadge.remove();
+        if (tile.dataset.pahFiled) delete tile.dataset.pahFiled;
+      }
+    }
+  }
+
+  function syncGrid() {
+    syncCheckedIds();
+    syncTileBadges();
+  }
+
+  function scheduleGridSync() {
+    if (gridSyncFrame) return;
+    gridSyncFrame = requestAnimationFrame(() => {
+      gridSyncFrame = 0;
+      syncGrid();
+    });
+  }
+
+  function isOwnBadgeNode(node) {
+    return node instanceof HTMLElement && node.hasAttribute('data-pah-badge');
+  }
+
+  function startGridObserver() {
+    const observer = new MutationObserver((records) => {
+      const relevant = records.some((record) => {
+        if (record.type === 'attributes') return !host.contains(record.target);
+        return [...record.addedNodes, ...record.removedNodes].some(
+          (node) => !isOwnBadgeNode(node) && !host.contains(node),
+        );
+      });
+      if (relevant) scheduleGridSync();
+    });
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['href', 'aria-checked'],
+    });
+    document.addEventListener('click', scheduleGridSync, true);
+    syncGrid();
+  }
+
   async function loadState() {
-    const stored = await chrome.storage.local.get(STORAGE_KEY);
+    const stored = await chrome.storage.local.get([STORAGE_KEY, FILED_STORAGE_KEY]);
     const saved = stored[STORAGE_KEY];
     if (saved && typeof saved === 'object') {
       const cleaned = cleanAlbumLists(
@@ -305,8 +421,18 @@
       state.side = saved.side === 'right' ? 'right' : 'left';
       state.theme = saved.theme === 'light' || saved.theme === 'dark' ? saved.theme : '';
     }
+    const savedFiled = stored[FILED_STORAGE_KEY];
+    if (savedFiled && typeof savedFiled === 'object') {
+      for (const [id, albums] of Object.entries(savedFiled)) {
+        if (Array.isArray(albums)) {
+          const names = albums.filter((name) => typeof name === 'string' && name.trim());
+          if (names.length) filed[id] = names;
+        }
+      }
+    }
     setStatus(DEFAULT_HINT);
     render();
+    startGridObserver();
   }
 
   // --- Google Photos DOM automation ---
@@ -533,6 +659,17 @@
   async function fileIntoAlbum(albumName, { clearFilter = false } = {}) {
     if (busy || editing) return;
     const startedInPhotoView = isPhotoView();
+    const startedOnAlbumPage = isAlbumPage();
+    let targetIds = [];
+    if (!startedOnAlbumPage) {
+      if (startedInPhotoView) {
+        const id = photoIdFromHref(location.pathname);
+        if (id) targetIds = [id];
+      } else {
+        syncCheckedIds();
+        targetIds = [...checkedIds];
+      }
+    }
     busy = true;
     panel.classList.add('busy');
     setStatus(`Adding to "${albumName}"…`);
@@ -548,12 +685,18 @@
       const closed = await waitFor(() => !isVisible(listbox), 4000);
       if (!closed) throw new Error(`Album picker stayed open after selecting "${albumName}".`);
 
+      await recordFiled(targetIds, albumName);
+      if (!startedInPhotoView) {
+        checkedIds.clear();
+        scheduleGridSync();
+      }
+
       if (clearFilter) {
         filterInput.value = '';
         filterInput.blur();
         renderList();
       }
-      const message = formatAddedMessage(count, albumName);
+      const message = formatAddedMessage(count, albumName, targetIds.length, startedOnAlbumPage);
       setStatus(message, 'ok');
       showToast(message);
 
@@ -666,6 +809,7 @@
   window.addEventListener(
     'keydown',
     (event) => {
+      if (event.key === 'Escape') scheduleGridSync();
       if (state.collapsed || editing || busy) return;
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       if (isEditableTarget(event)) return;

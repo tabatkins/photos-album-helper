@@ -7,6 +7,7 @@
   "content_scripts": [
     {
       "matches": ["https://photos.google.com/*"],
+      "css": ["page.css"],
       "js": ["content.js"],
       "run_at": "document_idle"
     }
